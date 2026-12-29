@@ -1,0 +1,87 @@
+name: week5-app
+
+on:
+  push:
+    branches: [main]
+    paths: ["week5-app/**", ".github/workflows/week5-app.yml"]
+  pull_request:
+    paths: ["week5-app/**"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: week5-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest
+      - name: Run tests
+        run: pytest -q
+
+  build-and-push:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Work out the image name (GHCR needs lowercase)
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/week5-app" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: week5-app
+          push: true
+          tags: |
+            ${{ steps.name.outputs.image }}:${{ github.sha }}
+            ${{ steps.name.outputs.image }}:latest
+
+  deploy:
+    needs: build-and-push
+    runs-on: [self-hosted, lab]
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE: ${{ needs.build-and-push.outputs.image }}:${{ github.sha }}
+      APP_VERSION: ${{ github.sha }}
+      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+      MYSQL_ROOT_PASSWORD: ${{ secrets.MYSQL_ROOT_PASSWORD }}
+    defaults:
+      run:
+        working-directory: week5-app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Pull and start the new version
+        run: |
+          docker compose pull web
+          docker compose up -d --no-build
+      - name: Smoke test
+        run: |
+          for _ in $(seq 1 20); do
+            if curl -fsS http://localhost:8000/health; then
+              echo " Deployed $APP_VERSION"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Health check failed after 60 seconds"
+          docker compose logs --tail 30 web
+          exit 1
