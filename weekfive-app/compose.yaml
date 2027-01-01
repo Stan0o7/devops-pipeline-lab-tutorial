@@ -20,7 +20,7 @@ services:
 
   web:
     build: .
-    image: ${IMAGE:-week5-app:local}
+    image: ${IMAGE:-weekfive-app:local}
     environment:
       DB_HOST: db
       DB_USER: app
